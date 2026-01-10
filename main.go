@@ -3,8 +3,13 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/xml"
 	"errors"
 	"fmt"
+
+	"html"
+	"io"
+	"net/http"
 	"os"
 	"time"
 
@@ -87,6 +92,139 @@ func handlerRegister(s *state, cmd command) error {
 	return nil
 }
 
+func handlerReset(s *state, cmd command) error {
+	err := s.db.DeleteUsers(context.Background())
+	if err != nil {
+		fmt.Println("Failed to reset database")
+		return err
+	}
+	return nil
+}
+
+func handlerUsers(s *state, cmd command) error {
+	users, err := s.db.GetUsers(context.Background())
+	if err != nil {
+		return err
+	}
+	for _, user := range users {
+		if user.Name == s.cfg.Current_user_name {
+			fmt.Printf("%s (current)\n", user.Name)
+		} else {
+			fmt.Printf("%s\n", user.Name)
+		}
+
+	}
+	return nil
+}
+
+func handlerAggregator(s *state, cmd command) error {
+	ctx := context.Background()
+	feed, err := fetchFeed(ctx, "https://www.wagslane.dev/index.xml")
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%v", *feed)
+	return nil
+}
+
+func handlerAddFeed(s *state, cmd command) error {
+	if len(cmd.Arguments) < 2 {
+		return errors.New("Enter a name and url to add to your feed")
+	}
+	current_user := s.cfg.Current_user_name
+	user, err := s.db.GetUser(context.Background(), current_user)
+	if err != nil {
+		fmt.Println("error getting user from DB")
+		return err
+	}
+
+	args := database.CreateFeedParams{
+		ID:        uuid.New(),
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+		Name:      cmd.Arguments[0],
+		Url:       cmd.Arguments[1],
+		UserID:    user.ID,
+	}
+
+	feed, err := s.db.CreateFeed(context.Background(), args)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%v FEED ADDED", feed)
+
+	return nil
+
+}
+
+func handlerFeeds(s *state, cmd command) error {
+	feeds, err := s.db.GetFeeds(context.Background())
+	if err != nil {
+		return err
+	}
+	for _, feed := range feeds {
+		user, err := s.db.GetUserByID(context.Background(), feed.UserID)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Name: %s, URL: %s, Feed added by %s\n", feed.Name, feed.Url, user.Name)
+	}
+
+	return nil
+}
+
+// RSS feed type definition
+type RSSFeed struct {
+	Channel struct {
+		Title       string `xml:"title"`
+		Link        string `xml:"link"`
+		Description string `xml:"description"`
+		Items       []Item `xml:"item"`
+	} `xml:"channel"`
+}
+
+type Item struct {
+	Title       string `xml:"title"`
+	Link        string `xml:"link"`
+	Description string `xml:"description"`
+	PubDate     string `xml:"pubDate"`
+}
+
+// Fetch feed
+func fetchFeed(ctx context.Context, feedURL string) (*RSSFeed, error) {
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "gator")
+	client := &http.Client{}
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(res.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	var v RSSFeed
+	err = xml.Unmarshal(data, &v)
+	if err != nil {
+		return nil, err
+	}
+	v.Channel.Title = html.UnescapeString(v.Channel.Title)
+	v.Channel.Description = html.UnescapeString(v.Channel.Description)
+	for _, item := range v.Channel.Items {
+		item.Title = html.UnescapeString(item.Title)
+		item.Description = html.UnescapeString(item.Description)
+	}
+
+	defer res.Body.Close()
+
+	return &v, nil
+}
+
 // Main function
 func main() {
 	cfg, err := config.Read()
@@ -110,6 +248,12 @@ func main() {
 	}
 	cmds.register("login", handlerLogin)
 	cmds.register("register", handlerRegister)
+	cmds.register("reset", handlerReset)
+	cmds.register("users", handlerUsers)
+	cmds.register("agg", handlerAggregator)
+	cmds.register("addfeed", handlerAddFeed)
+	cmds.register("feeds", handlerFeeds)
+
 
 	user_input := os.Args
 	if len(user_input) < 2 {
@@ -118,7 +262,7 @@ func main() {
 	}
 	command_name := user_input[1]
 	command_args := user_input[2:]
-	err =cmds.run(&programState, command{
+	err = cmds.run(&programState, command{
 		Name:      command_name,
 		Arguments: command_args,
 	})
