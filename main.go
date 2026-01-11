@@ -151,7 +151,20 @@ func handlerAddFeed(s *state, cmd command) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%v FEED ADDED", feed)
+
+	feed_follow_args := database.CreateFeedFollowParams{
+	ID:       uuid.New(),
+	CreatedAt: time.Now(),
+	UpdatedAt: time.Now(),
+	UserID:    user.ID,
+	FeedID:    feed.ID,
+	}
+	_, err = s.db.CreateFeedFollow(context.Background(),feed_follow_args)
+	if err != nil {
+		fmt.Println("error creating feed follow")
+		return err
+	}
+	fmt.Printf("%v FEED ADDED and FOLLOWED", feed)
 
 	return nil
 
@@ -172,6 +185,57 @@ func handlerFeeds(s *state, cmd command) error {
 
 	return nil
 }
+
+func handlerFollow(s *state, cmd command) error {
+	if len(cmd.Arguments) < 1{
+		return errors.New("Enter a url for the feed you want to follow")
+	}
+	current_user := s.cfg.Current_user_name
+	feed,err := s.db.GetFeedByURL(context.Background(), cmd.Arguments[0])
+	if err != nil {
+		return err
+	}
+	user, err := s.db.GetUser(context.Background(), current_user)
+	if err != nil {
+		return err
+	}
+
+	args := database.CreateFeedFollowParams{
+	ID:         uuid.New(),
+	CreatedAt:   time.Now(),
+	UpdatedAt:  time.Now(),
+	UserID:     user.ID,
+	FeedID:     feed.ID,
+	}
+	insertedFeed, err := s.db.CreateFeedFollow(context.Background(),args)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("YOU @%s started following 'The %s feed'\n",insertedFeed.UserName, insertedFeed.FeedName)
+
+	return nil
+}
+
+func handlerFollowing(s *state, cmd command) error {
+	current_user := s.cfg.Current_user_name
+	user, err := s.db.GetUser(context.Background(), current_user)
+	if err != nil {
+		return err
+	}
+	user_id := user.ID
+	following, err := s.db.GetFeedFollowsForUser(context.Background(),user_id)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("User %s's follow list: \n", user.Name)
+	for _, feed := range following {
+		fmt.Println(feed.FeedName)
+	}
+
+	return nil
+	
+}
+
 
 // RSS feed type definition
 type RSSFeed struct {
@@ -253,6 +317,9 @@ func main() {
 	cmds.register("agg", handlerAggregator)
 	cmds.register("addfeed", handlerAddFeed)
 	cmds.register("feeds", handlerFeeds)
+	cmds.register("follow", handlerFollow)
+	cmds.register("following", handlerFollowing)
+
 
 
 	user_input := os.Args
