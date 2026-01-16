@@ -51,6 +51,18 @@ func (c *commands) register(name string, f func(*state, command) error) {
 	c.commands_map[name] = f
 }
 
+// Middlewares
+func middlewareLoggedIn(handler func(s *state, cmd command, user database.User) error) func(*state, command) error {
+	return func(s *state, cmd command) error {
+		current_user := s.cfg.Current_user_name
+		user, err := s.db.GetUser(context.Background(), current_user)
+		if err != nil {
+			return err
+		}
+		return handler(s, cmd, user)
+	}
+}
+
 // Helper Functions
 func handlerLogin(s *state, cmd command) error {
 	if len(cmd.Arguments) == 0 {
@@ -153,13 +165,13 @@ func handlerAddFeed(s *state, cmd command) error {
 	}
 
 	feed_follow_args := database.CreateFeedFollowParams{
-	ID:       uuid.New(),
-	CreatedAt: time.Now(),
-	UpdatedAt: time.Now(),
-	UserID:    user.ID,
-	FeedID:    feed.ID,
+		ID:        uuid.New(),
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+		UserID:    user.ID,
+		FeedID:    feed.ID,
 	}
-	_, err = s.db.CreateFeedFollow(context.Background(),feed_follow_args)
+	_, err = s.db.CreateFeedFollow(context.Background(), feed_follow_args)
 	if err != nil {
 		fmt.Println("error creating feed follow")
 		return err
@@ -187,11 +199,11 @@ func handlerFeeds(s *state, cmd command) error {
 }
 
 func handlerFollow(s *state, cmd command) error {
-	if len(cmd.Arguments) < 1{
+	if len(cmd.Arguments) < 1 {
 		return errors.New("Enter a url for the feed you want to follow")
 	}
 	current_user := s.cfg.Current_user_name
-	feed,err := s.db.GetFeedByURL(context.Background(), cmd.Arguments[0])
+	feed, err := s.db.GetFeedByURL(context.Background(), cmd.Arguments[0])
 	if err != nil {
 		return err
 	}
@@ -201,17 +213,17 @@ func handlerFollow(s *state, cmd command) error {
 	}
 
 	args := database.CreateFeedFollowParams{
-	ID:         uuid.New(),
-	CreatedAt:   time.Now(),
-	UpdatedAt:  time.Now(),
-	UserID:     user.ID,
-	FeedID:     feed.ID,
+		ID:        uuid.New(),
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+		UserID:    user.ID,
+		FeedID:    feed.ID,
 	}
-	insertedFeed, err := s.db.CreateFeedFollow(context.Background(),args)
+	insertedFeed, err := s.db.CreateFeedFollow(context.Background(), args)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("YOU @%s started following 'The %s feed'\n",insertedFeed.UserName, insertedFeed.FeedName)
+	fmt.Printf("You (%s) started following 'The %s feed'\n", insertedFeed.UserName, insertedFeed.FeedName)
 
 	return nil
 }
@@ -223,7 +235,7 @@ func handlerFollowing(s *state, cmd command) error {
 		return err
 	}
 	user_id := user.ID
-	following, err := s.db.GetFeedFollowsForUser(context.Background(),user_id)
+	following, err := s.db.GetFeedFollowsForUser(context.Background(), user_id)
 	if err != nil {
 		return err
 	}
@@ -233,9 +245,26 @@ func handlerFollowing(s *state, cmd command) error {
 	}
 
 	return nil
-	
+
 }
 
+func handlerUnfollow(s *state, cmd command, user database.User) error {
+	feed_url := cmd.Arguments[0]
+	feed, err := s.db.GetFeedByURL(context.Background(), feed_url)
+	if err != nil {
+		return err
+	}
+	args := database.DeleteFeedFollowParams{
+		FeedID:     feed.ID,
+		UserID: user.ID,
+	}
+	err = s.db.DeleteFeedFollow(context.Background(), args)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("You unfollowed %s", feed.Name)
+	return nil
+}
 
 // RSS feed type definition
 type RSSFeed struct {
@@ -319,7 +348,7 @@ func main() {
 	cmds.register("feeds", handlerFeeds)
 	cmds.register("follow", handlerFollow)
 	cmds.register("following", handlerFollowing)
-
+	cmds.register("unfollow", middlewareLoggedIn(handlerUnfollow))
 
 
 	user_input := os.Args
