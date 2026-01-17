@@ -64,6 +64,33 @@ func middlewareLoggedIn(handler func(s *state, cmd command, user database.User) 
 }
 
 // Helper Functions
+func scrapeFeeds(s *state) error {
+	next_feed, err := s.db.GetNextFeedToFetch(context.Background())
+	if err != nil {
+		return err
+	}
+
+	args := database.MarkFeedFetchedParams{
+		LastFetchedAt: sql.NullTime{Time: time.Now(), Valid: true},
+		UpdatedAt:     time.Now(),
+		ID:            next_feed.ID,
+	}
+	err = s.db.MarkFeedFetched(context.Background(), args)
+	if err != nil {
+		return err
+	}
+	feed, err := fetchFeed(context.Background(), next_feed.Url)
+	if err != nil {
+		return err
+	}
+	for _, item := range feed.Channel.Items {
+		fmt.Println(item.Title)
+	}
+	return nil
+
+}
+
+// Handler Functions
 func handlerLogin(s *state, cmd command) error {
 	if len(cmd.Arguments) == 0 {
 		return errors.New("no username provided")
@@ -76,6 +103,7 @@ func handlerLogin(s *state, cmd command) error {
 	fmt.Printf("User `%s` logged in successfully", cmd.Arguments[0])
 	return nil
 }
+
 func handlerRegister(s *state, cmd command) error {
 	if len(cmd.Arguments) == 0 {
 		return errors.New("no username provided")
@@ -130,13 +158,25 @@ func handlerUsers(s *state, cmd command) error {
 }
 
 func handlerAggregator(s *state, cmd command) error {
-	ctx := context.Background()
-	feed, err := fetchFeed(ctx, "https://www.wagslane.dev/index.xml")
+
+	if len(cmd.Arguments) != 1 {
+		fmt.Println("Enter a time frequency for in-betweeen requests eg. 1h, 1m , 1h0m10s...")
+		return errors.New("Wrong time input for aggregator")
+	}
+	timeBetweenRequests, err := time.ParseDuration(cmd.Arguments[0])
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%v", *feed)
-	return nil
+	ticker := time.NewTicker(timeBetweenRequests)
+	fmt.Printf("Collecting feeds every %s\n", timeBetweenRequests)
+
+	for ; ; <-ticker.C {
+		err := scrapeFeeds(s)
+		if err != nil {
+			fmt.Println(err)
+		}
+	}
+
 }
 
 func handlerAddFeed(s *state, cmd command) error {
@@ -255,7 +295,7 @@ func handlerUnfollow(s *state, cmd command, user database.User) error {
 		return err
 	}
 	args := database.DeleteFeedFollowParams{
-		FeedID:     feed.ID,
+		FeedID: feed.ID,
 		UserID: user.ID,
 	}
 	err = s.db.DeleteFeedFollow(context.Background(), args)
@@ -349,7 +389,6 @@ func main() {
 	cmds.register("follow", handlerFollow)
 	cmds.register("following", handlerFollowing)
 	cmds.register("unfollow", middlewareLoggedIn(handlerUnfollow))
-
 
 	user_input := os.Args
 	if len(user_input) < 2 {
