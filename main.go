@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,6 +65,23 @@ func middlewareLoggedIn(handler func(s *state, cmd command, user database.User) 
 }
 
 // Helper Functions
+func parseTime(s string) (time.Time, error) {
+	layout := []string{
+		time.RFC1123Z,
+		time.RFC1123,
+		time.RFC3339,
+		time.RFC822,
+		time.RFC822Z,
+	}
+	for _, l := range layout {
+		t, err := time.Parse(l, s)
+		if err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("could not parse date: %s", s)
+}
+
 func scrapeFeeds(s *state) error {
 	next_feed, err := s.db.GetNextFeedToFetch(context.Background())
 	if err != nil {
@@ -84,6 +102,20 @@ func scrapeFeeds(s *state) error {
 		return err
 	}
 	for _, item := range feed.Channel.Items {
+		pubDate, err := parseTime(item.PubDate)
+		if err != nil {
+			fmt.Printf("Could not parse date %v: %v\n", item.PubDate, err)
+		}
+		s.db.CreatePost(context.Background(), database.CreatePostParams{
+			ID:          uuid.New(),
+			CreatedAt:   time.Now(),
+			UpdatedAt:   time.Now(),
+			Title:       sql.NullString{String: item.Title, Valid: true},
+			Url:         sql.NullString{String: item.Link, Valid: true},
+			Description: sql.NullString{String: item.Description, Valid: true},
+			PublishedAt: sql.NullTime{Time: pubDate, Valid: err == nil},
+			FeedID:      next_feed.ID,
+		})
 		fmt.Println(item.Title)
 	}
 	return nil
@@ -306,6 +338,45 @@ func handlerUnfollow(s *state, cmd command, user database.User) error {
 	return nil
 }
 
+func handlerBrowse(s *state, cmd command, user database.User) error {
+	limit := 2
+	if len(cmd.Arguments) >= 1 {
+
+		parsed_limit, err := strconv.Atoi(cmd.Arguments[0])
+		if err != nil {
+			return err
+		}
+		limit = parsed_limit
+	}
+	verbose := false
+	if len(cmd.Arguments) >= 2 {
+		if cmd.Arguments[1] == "--verbose" {
+	verbose = true }
+	}
+	args := database.GetPostsForUserParams{
+		UserID: user.ID,
+		Limit:  int32(limit),
+	}
+
+	posts, err := s.db.GetPostsForUser(context.Background(), args)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Found %d posts for user %s:\n", len(posts), user.Name)
+	for _, post := range posts {
+		fmt.Printf("Title: %s\n", post.Title.String)
+		if verbose {
+			fmt.Printf("Description: %s\n", post.Description.String)
+		}
+		fmt.Printf("URL: %s\n", post.Url.String)
+		fmt.Printf("Published: %v\n", post.PublishedAt.Time)
+		fmt.Println("---")
+	}
+
+	return nil
+}
+
 // RSS feed type definition
 type RSSFeed struct {
 	Channel struct {
@@ -389,6 +460,7 @@ func main() {
 	cmds.register("follow", handlerFollow)
 	cmds.register("following", handlerFollowing)
 	cmds.register("unfollow", middlewareLoggedIn(handlerUnfollow))
+	cmds.register("browse", middlewareLoggedIn(handlerBrowse))
 
 	user_input := os.Args
 	if len(user_input) < 2 {
